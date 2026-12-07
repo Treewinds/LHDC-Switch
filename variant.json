@@ -1,8 +1,8 @@
 ﻿{
     "congestion":  "packetization-aware duration + queue-age + new local losses",
     "backend":  "AOSP Rust",
-    "version":  "2.4.3",
-    "label":  "Rust · 2.4.3",
+    "version":  "2.4.5",
+    "label":  "Intel Rust / MT7922 · 2.4.5",
     "recovery":  "15/30/60 second per-stage retry, transient jitter tolerance, no permanent ceiling",
     "initial_buffer_ms":  20,
     "custom_kbps":  [

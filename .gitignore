@@ -3,6 +3,7 @@
 /tools/
 /dist/
 /release/
+/engine/BlueCaster-3.0.6/
 *.exe
 *.obj
 *.pdb

@@ -141,6 +141,10 @@ internal static class LiveData
         if(previous!=null && Number(link,"pacing_rebases")>Number(previous,"pacing_rebases")) return "媒体时钟已在长停顿后重新对齐；已限制集中补发，请结合采集和无线指标判断。";
         if(previous!=null && Number(link,"send_gaps_30ms")>Number(previous,"send_gaps_30ms")) return "检测到超过 30 ms 的主机发送间隔；请结合音源和无线指标判断。";
         if (previous != null && Number(link, "capture_dropped") > Number(previous, "capture_dropped")) return "采集丢帧正在增加：优先检查声卡格式、音频增强及 CPU 调度。";
+        if (previous != null && Number(Program.Child(link, "link_details"), "failed_contacts_stream") > Number(Program.Child(previous, "link_details"), "failed_contacts_stream"))
+            return "无线链路传输失败正在增加：请靠近电脑并检查 2.4 GHz 干扰。";
+        if (Number(link, "queue_ms") >= 60)
+            return "主机发送队列最早的音频包已等待 " + Number(link, "queue_ms").ToString("0") + " ms。";
         if ((previous != null && Number(link, "dropped") > Number(previous, "dropped")) || Number(link, "queue_depth") > Math.Max(8, Number(link, "queue_capacity") * .75))
             return "发送队列出现拥塞：可开启自动码率，检查耳机距离及无线干扰。";
         return "当前未发现本机新增丢包。无线端丢包不能仅凭发送计数排除。";

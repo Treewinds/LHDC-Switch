@@ -9,16 +9,17 @@ Windows x64；Rust stable MSVC（最低 1.90，开发验证 1.99.1）；Visual S
 ```powershell
 git clone --recurse-submodules https://github.com/lldvm/LHDC-Switch.git
 cd LHDC-Switch
-git checkout v2.4.3
 git submodule update --init --recursive
 powershell -ExecutionPolicy Bypass -File .\build-public.ps1
 ```
 
 `reference/` 是已应用改动的上游源代码快照，并非待打补丁的原版，**不要再次套用 adaptive.patch**。六个 C 库以根目录 `.gitmodules` 和 Git 提交锁定；AOSP Rust 编码器完整收录于 `reference/extern/aosp-lhdcv5/`。`Cargo.lock` 固定 Rust 依赖。
 
-Release 同时提供 `LHDC-Switch-v2.4.3-source-with-submodules.zip`，包含本项目及六个子模块的完整源码，解压即可构建，无需从 Git 初始化子模块；Cargo 首次构建仍需下载锁定的 crates。GitHub 自动生成的 Source code 压缩包不包含子模块，请勿混淆。
+使用 GitHub 自动生成的源码压缩包时，还需取得六个锁定子模块。Cargo 首次构建需要下载锁定的 crates。
 
 `build-engine.ps1` 从 `reference/` 构建 `a2dpwb-core-exe --features aosp-rust` 并运行相关检查；`build-public.ps1` 另外构建 `a2dpwb-driver`、复制两个程序，调用 `build.ps1` 编译本项目 C++ 辅助程序和 C# 界面，按本次生成文件重新生成 `src/Integrity.cs`。保留 `.cargo/config.toml` 的静态 CRT 配置。上游 Tauri 图形界面不随本项目发布，也不需要编译。
+
+`build.ps1` 同时准备 MT7922 使用的 BlueCaster 3.0.6 核心、驱动辅助程序与许可文件，校验上游发行包和程序的 SHA-256。已有 Intel 引擎和 C++ 辅助程序时，可用 `./build.ps1 -SkipNative` 重编控制台。[源码和二进制来源](../SOURCE.md)
 
 源码、源码压缩包和构建过程不含开发者的配对记录或驱动备份。运行前先配置自己的设备。仅在需要修改本机驱动的实际连接阶段才请求 UAC，普通编译和单元检查不应切换驱动。
 

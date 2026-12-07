@@ -27,7 +27,9 @@ internal sealed partial class MainForm : Form
     public MainForm(System.Threading.EventWaitHandle showSignal, System.Threading.EventWaitHandle exitSignal)
     {
         SuspendLayout(); AutoScaleDimensions = new SizeF(96F, 96F); AutoScaleMode = AutoScaleMode.Dpi;
-        config = Program.LoadConfig(); Text = "LHDC Switch · 耳机控制台" + (Program.VariantLabel.Length>0 ? " · "+Program.VariantLabel : "");
+        config = Program.LoadConfig();
+        string variant = config.IsMt7922 ? "BlueCaster 3.0.6" : Program.VariantLabel;
+        Text = "LHDC Switch · 耳机控制台" + (variant.Length > 0 ? " · " + variant : "");
         Font = new Font("Microsoft YaHei UI", 10F); BackColor = Bg; ForeColor = Color.White;
         ClientSize = new Size(1010, 660); MinimumSize = new Size(1026, 699); MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen; DoubleBuffered = true;
@@ -35,7 +37,7 @@ internal sealed partial class MainForm : Form
         LabelAt(side, "◉", 24, 26, 100, 43, 30, Accent);
         LabelAt(side, "LHDC", 24, 85, 120, 35, 23, Color.White, true);
         LabelAt(side, "S W I T C H", 25, 124, 130, 24, 9, Muted);
-        if(Program.VariantLabel.Length>0) LabelAt(side,Program.VariantLabel,13,160,140,26,9,Accent);
+        if (variant.Length > 0) LabelAt(side, variant, 13, 160, 140, 26, 9, Accent);
         var nav = ButtonAt(side, "◈   耳机控制台", 13, 196, 134, 42, Card, Accent);
         var log = ButtonAt(side, "诊断与日志  ↗", 13, 250, 134, 40, side.BackColor, Muted);
         log.Click += (s, e) => OpenDiagnostics();
@@ -46,7 +48,7 @@ internal sealed partial class MainForm : Form
         var radio = ButtonAt(side, "链路设置与信号", 13, 397, 134, 40, side.BackColor, Muted);
         radio.Click += (s,e) => ShowRadio();
         LabelAt(side, "本机控制器", 23, 536, 125, 22, 9, Muted);
-        LabelAt(side, "Intel AX201", 23, 560, 125, 25, 11, Color.White, true);
+        LabelAt(side, config.IsMt7922 ? "MT7922" : "Intel AX201", 23, 560, 125, 25, 11, Color.White, true);
         LabelAt(side, "关闭驻留 · 退出恢复", 23, 593, 130, 35, 8, Muted);
         LabelAt(this, "耳机控制台", 185, 23, 420, 35, 23, Color.White, true);
         LabelAt(this, config.Headphone, 187, 62, 500, 22, 10, Muted);
@@ -59,10 +61,10 @@ internal sealed partial class MainForm : Form
         StyleButton(start, "连接 LHDC", 566, 29, 210, 43, Accent, Bg); hero.Controls.Add(start); start.Click += StartClicked;
         StyleButton(stop, "断开并恢复蓝牙", 566, 83, 210, 35, Color.FromArgb(33, 48, 66), Color.White); hero.Controls.Add(stop); stop.Click += StopClicked;
 
-        Metric(184, "实时编码码率", encoder, "—", "编码器当前目标值");
+        Metric(184, config.IsMt7922 ? "协商码率" : "实时编码码率", encoder, "—", config.IsMt7922 ? "引擎报告值" : "编码器当前目标值");
         Metric(388, "实时发送速率", tx, "—", "含 RTP 等协议开销");
         Metric(592, "音频格式", format, "—", "实际采样率 / 位深");
-        Metric(796, "音频积压", queue, "—", "待发音频时长 · 包数");
+        Metric(796, "音频积压", queue, "—", config.IsMt7922 ? "最早待发包等待时长" : "待发音频时长 · 包数");
 
         var graph = CardAt(184, 367, 490, 166);
         LabelAt(graph, "链路速率", 20, 13, 160, 23, 11, Color.White, true);
@@ -83,8 +85,10 @@ internal sealed partial class MainForm : Form
         LabelAt(options, "音质", 14, 9, 50, 20, 8, Muted); SetupCombo(quality, options, 13, 30, 176);
         quality.DropDownWidth = 256;
         quality.MaxDropDownItems=14;
-        quality.Items.AddRange(new object[] { "自动 · 最高 900", "自动 · 最高 1000", "自动 · 最高 800", "自动 · 最高 750", "自动 · 最高 700", "自动 · 最高 500", "自动 · 最高 400", "固定 · 400 kbps", "固定 · 500 kbps", "固定 · 700 kbps", "固定 · 750 kbps", "固定 · 800 kbps", "固定 · 900 kbps", "固定 · 1000 kbps" });
-        quality.SelectedIndex = Math.Max(0, Array.IndexOf(Program.QualityKeys, config.Quality));
+        quality.Items.AddRange(config.IsMt7922
+            ? new object[] { "自动 · BlueCaster", "固定 · 400 kbps", "固定 · 500 kbps", "固定 · 900 kbps", "固定 · 1000 kbps" }
+            : new object[] { "自动 · 最高 900", "自动 · 最高 1000", "自动 · 最高 800", "自动 · 最高 750", "自动 · 最高 700", "自动 · 最高 500", "自动 · 最高 400", "固定 · 400 kbps", "固定 · 500 kbps", "固定 · 700 kbps", "固定 · 750 kbps", "固定 · 800 kbps", "固定 · 900 kbps", "固定 · 1000 kbps" });
+        quality.SelectedIndex = Math.Max(0, Array.IndexOf(config.IsMt7922 ? Program.MtQualityKeys : Program.QualityKeys, config.Quality));
         LabelAt(options, "采样率", 202, 9, 85, 20, 8, Muted); SetupCombo(rate, options, 201, 30, 104);
         rate.Items.AddRange(new object[] { "44.1 kHz", "48 kHz", "96 kHz", "192 kHz" }); rate.SelectedIndex = Array.IndexOf(new[] { 44100, 48000, 96000, 192000 }, config.SampleRate);
         LabelAt(options, "仅指定应用（留空发送系统声音）", 319, 9, 260, 20, 8, Muted);
@@ -127,7 +131,7 @@ internal sealed partial class MainForm : Form
     }
     void SaveSettings()
     {
-        config.Quality = Program.QualityKeys[quality.SelectedIndex]; config.SampleRate = new[] { 44100, 48000, 96000, 192000 }[rate.SelectedIndex];
+        config.Quality = (config.IsMt7922 ? Program.MtQualityKeys : Program.QualityKeys)[quality.SelectedIndex]; config.SampleRate = new[] { 44100, 48000, 96000, 192000 }[rate.SelectedIndex];
         config.Application = app.Text.Trim(); config.ExclusiveOutput = exclusive.Checked; config.TestTone = false;
         Program.Validate(config); Program.Save(Path.Combine(Program.Root, "settings.json"), config);
     }
@@ -137,7 +141,7 @@ internal sealed partial class MainForm : Form
         try
         {
             SaveSettings(); Busy(true);
-            await Task.Run(() => { Program.CheckEngine(); Program.RequireHealthyBluetooth(Program.DriverState(config)); });
+            await Task.Run(() => { Program.CheckEngine(config); Program.RequireHealthyBluetooth(Program.DriverState(config)); });
             if (config.ExclusiveOutput && String.IsNullOrEmpty(await Task.Run(() => Program.FindCable()))) throw new InvalidOperationException("未找到 VB-CABLE，请先点左侧“安装虚拟声卡”。");
             if (File.Exists(Program.StopFile)) File.Delete(Program.StopFile);
             Program.Save(Program.LiveFile, new { active = false, timestamp = DateTime.UtcNow.ToString("o") });
@@ -152,7 +156,7 @@ internal sealed partial class MainForm : Form
     {
         if (busy) return;
         if (Program.SessionRunning()) { Program.RequestStop("user stop"); SetDetail("正在停止音频并恢复原来的蓝牙及播放设备……"); return; }
-        try { Busy(true); Program.CheckEngine(false); worker = Program.Elevate("--restore-worker"); await Task.Run(() => worker.WaitForExit()); await RefreshDriver(); }
+        try { Busy(true); worker = Program.Elevate("--restore-worker"); await Task.Run(() => worker.WaitForExit()); await RefreshDriver(); }
         catch (Exception ex) { SetDetail(ex.Message); } finally { Busy(false); }
     }
     void SetVolume(int raw)
@@ -184,12 +188,16 @@ internal sealed partial class MainForm : Form
             policy.Items.AddRange(new object[] { "自动：避让本机正在使用的 2.4 GHz Wi-Fi", "由蓝牙控制器自行判断干扰信道" });
             policy.SelectedIndex = config.AfhPolicy == "off" ? 1 : 0;
             var active = new CheckBox { Text="播放期间避免 Sniff 省电模式", Checked=config.ActiveRadio, ForeColor=Color.White };
+            active.Visible = !config.IsMt7922;
             active.SetBounds(24,105,595,30); dialog.Controls.Add(active);
+            var flush = new CheckBox { Text = "MT7922 允许音频包等待 250 ms（可能增加延迟）", Checked = config.MtMediaFlushMs == 250, ForeColor = Color.White };
+            flush.Visible = config.IsMt7922;
+            flush.SetBounds(24,105,595,30); dialog.Controls.Add(flush);
             LabelAt(dialog,"自动跳频在 5 / 6 GHz Wi-Fi 下不屏蔽 Wi-Fi 信道；无需手动强推。",24,144,600,29,10,Muted);
             var readings=LabelAt(dialog,"",24,187,600,144,10,Color.White);
             LabelAt(dialog,"链路质量是控制器的 0–255 读数；功率由硬件调节。未读取时显示 —。",24,338,600,28,9.5F,Muted);
             var save=ButtonAt(dialog,"保存，下次连接生效",24,386,596,40,Accent,Bg);
-            save.Click += (s,e) => { config.AfhPolicy=policy.SelectedIndex==1 ? "off" : "auto"; config.ActiveRadio=active.Checked;
+            save.Click += (s,e) => { config.AfhPolicy=policy.SelectedIndex==1 ? "off" : "auto"; config.ActiveRadio=active.Checked; config.MtMediaFlushMs = flush.Checked ? 250 : 100;
                 Program.Validate(config); Program.Save(Path.Combine(Program.Root,"settings.json"),config); dialog.Close(); };
             Action update=()=>{
                 try {
@@ -213,7 +221,7 @@ internal sealed partial class MainForm : Form
     {
         try
         {
-            var s = await Task.Run(() => { Program.CheckEngine(); return Program.DriverState(config); });
+            var s = await Task.Run(() => { Program.CheckEngine(config); return Program.DriverState(config); });
             if (WorkerActive || Program.SessionRunning()) return;
             bool normal = Program.Get(s, "kind") == "bluetooth";
             badge.Text = normal ? "●  Windows 蓝牙" : "●  需要恢复"; badge.ForeColor = normal ? Muted : Color.Orange;
@@ -261,15 +269,25 @@ internal sealed partial class MainForm : Form
                     format.Text = (LiveData.Number(info, "sample_rate") / 1000).ToString("0.#") + " kHz";
                     bool capped = Program.Bool(info, "bitrate_capped"), abr = Program.Bool(info, "abr");
                     string ceiling = LiveData.Number(data, "peer_max_kbps") > 0 ? "耳机上限 " + Program.Get(data, "peer_max_kbps") + " kbps  ·  " : "";
-                    protocolCaption.Text="当前音频协议 · "+Program.Get(link,"encoder_backend");
-                    codecSub.Text = ceiling + "24-bit  ·  " + (abr ? (hasLiveRate ? "自动上限 " + Program.Get(data, "adaptive_max_kbps") + " kbps" : "自动码率（编码初始值）") : capped ? "码率受耳机限制" : "固定码率");
+                    protocolCaption.Text = "当前音频协议 · " + (config.IsMt7922 ? "BlueCaster" : Program.Get(link, "encoder_backend"));
+                    codecSub.Text = ceiling + "24-bit  ·  " + (abr ? (config.IsMt7922 ? "自动码率" : hasLiveRate ? "自动上限 " + Program.Get(data, "adaptive_max_kbps") + " kbps" : "自动码率（编码初始值）") : capped ? "码率受耳机限制" : "固定码率");
                     string sample = Program.Get(link, "time_ms");
                     if (sample.Length > 0 && sample != lastLink)
                     {
                         lastLink = sample; double kbps = LiveData.Number(link, "bytes_per_second") * .008; tx.Text = kbps.ToString("0") + " kbps"; chart.Push(kbps);
-                        queue.Text = (LiveData.Number(link,"queue_audio_us")/1000).ToString("0.0")+" ms";
-                        queueNote.Text=Program.Get(link,"queue_depth")+" 包 · 等待 "+(LiveData.Number(link,"queue_wait_us")/1000).ToString("0.0")+" ms";
-                        dropCounts.Text = "本机丢弃 "+Program.Get(link,"dropped")+" · 等待 "+(LiveData.Number(link,"queue_wait_us")/1000).ToString("0.0")+" ms · 定时峰值 "+(LiveData.Number(link,"pacing_late_max_us")/1000).ToString("0.0")+" ms";
+                        if (config.IsMt7922)
+                        {
+                            string wait = Program.Get(link, "queue_ms");
+                            queue.Text = wait.Length == 0 ? "—" : wait + " ms";
+                            queueNote.Text = Program.Get(link, "queue_depth") + " 包";
+                            dropCounts.Text = "本机丢弃 " + Program.Get(link, "dropped") + " · 采集丢帧 " + Program.Get(link, "capture_dropped");
+                        }
+                        else
+                        {
+                            queue.Text = (LiveData.Number(link,"queue_audio_us")/1000).ToString("0.0")+" ms";
+                            queueNote.Text=Program.Get(link,"queue_depth")+" 包 · 等待 "+(LiveData.Number(link,"queue_wait_us")/1000).ToString("0.0")+" ms";
+                            dropCounts.Text = "本机丢弃 "+Program.Get(link,"dropped")+" · 等待 "+(LiveData.Number(link,"queue_wait_us")/1000).ToString("0.0")+" ms · 定时峰值 "+(LiveData.Number(link,"pacing_late_max_us")/1000).ToString("0.0")+" ms";
+                        }
                         signal.Text = "RSSI " + (Program.Get(link, "rssi").Length == 0 ? "—" : Program.Get(link, "rssi")) + "（相对值）";
                         if ((DateTime.UtcNow - lastHealth).TotalSeconds > 2 || health.Text.StartsWith("实时") || (oldLink != null &&
                             (LiveData.Number(link, "capture_dropped") > LiveData.Number(oldLink, "capture_dropped") || LiveData.Number(link, "dropped") > LiveData.Number(oldLink, "dropped"))))

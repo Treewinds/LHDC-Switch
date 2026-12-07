@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Threading;
@@ -20,6 +21,7 @@ internal static class Program
     internal static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
     internal static readonly string Data = Path.Combine(Root, "data");
     internal static readonly string Engine = Path.Combine(Root, "engine", "A2DPWB-2.0.1");
+    internal static readonly string MtEngine = Path.Combine(Root, "engine", "BlueCaster-3.0.6");
     internal static readonly string Journal = Path.Combine(Data, "pending-restore.json");
     internal static readonly string StatusFile = Path.Combine(Data, "status.json");
     internal static readonly string StopFile = Path.Combine(Data, "stop.request");
@@ -31,8 +33,12 @@ internal static class Program
     internal const string ShowSignalName = @"Local\LHDC-Switch-Show";
     internal const string ExitSignalName = @"Local\LHDC-Switch-Exit";
     internal const string StopSignalName = @"Local\LHDC-Switch-Stop";
-    internal const string AllowedPrefix = @"USB\VID_8087&PID_0026\";
+    internal const string IntelPrefix = @"USB\VID_8087&PID_0026\";
+    internal const string MtPrefix = @"USB\VID_13D3&PID_3585\";
+    const string MtChildPrefix = @"USB\VID_13D3&PID_3585&MI_00\";
+    const string MtFirmware = "BT_RAM_CODE_MT7922_1_1_hdr.bin";
     internal static readonly string[] QualityKeys={"abr900","abr1000","abr800","abr750","abr700","abr500","abr","mq","sq","fixed700","fixed750","fixed800","mhq","hq"};
+    internal static readonly string[] MtQualityKeys = { "abr", "mq", "sq", "mhq", "hq" };
     internal static JavaScriptSerializer Json { get { return new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 }; } }
     internal static string VariantLabel { get { string path=Path.Combine(Root,"variant.json"); return File.Exists(path)?Get(ReadObject(path),"label"):""; } }
 
@@ -46,6 +52,7 @@ internal static class Program
         {
             if (args.Contains("--self-test")) return Tests.Run();
             if (args.Contains("--ipc-test")) return IpcSmokeTest();
+            if (args.Contains("--mt7922-scan")) return Session(0, 0, true);
             if (args.Contains("--diagnose")) { Diagnose(); return 0; }
             if (args.Contains("--exit")) { using(var signal = new EventWaitHandle(false,EventResetMode.AutoReset,ExitSignalName)) signal.Set(); return 0; }
             if (args.Length == 3 && args[0] == "--session")
@@ -88,7 +95,7 @@ internal static class Program
         catch (Exception ex)
         {
             Log(ex.ToString());
-            if (args.Contains("--self-test") || args.Contains("--ipc-test") || args.Contains("--diagnose"))
+            if (args.Contains("--self-test") || args.Contains("--ipc-test") || args.Contains("--diagnose") || args.Contains("--mt7922-scan"))
             {
                 Save(Path.Combine(Data, args.Contains("--self-test") ? "selftest-results.json" : "test-failure.json"), new { passed = false, error = ex.ToString() });
                 return 1;
@@ -100,7 +107,9 @@ internal static class Program
 
     internal static Dictionary<string, object> ReadObject(string path)
     {
-        return Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        using (var reader = new StreamReader(file, Encoding.UTF8))
+            return Json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
     }
     internal static string Get(Dictionary<string, object> obj, string key)
     {
@@ -126,6 +135,16 @@ internal static class Program
             else File.Move(temp, path);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+    internal static void SaveLive(string path, object value)
+    {
+        try { Save(path, value); }
+        catch (IOException ex)
+        {
+            // An external reader may deny replacement of this disposable snapshot.
+            int error = ex.HResult & 0xFFFF;
+            if (error != 32 && error != 33) throw;
+        }
     }
     internal static void Log(string text)
     {
@@ -155,21 +174,26 @@ internal static class Program
         // Rollback must not depend on editable playback settings being valid.
         string id = record == null ? Json.Deserialize<Config>(File.ReadAllText(Path.Combine(Root, "settings.json"), Encoding.UTF8)).InstanceId
             : Get(record, "instance_id");
-        if (String.IsNullOrWhiteSpace(id) || !id.StartsWith(AllowedPrefix, StringComparison.OrdinalIgnoreCase)
-            || id.IndexOf('"') >= 0 || id.IndexOf('\n') >= 0)
-            throw new InvalidOperationException("恢复记录没有有效的 Intel 设备标识。");
+        if (!ValidInstance(id, IntelPrefix) && !ValidInstance(id, MtPrefix))
+            throw new InvalidOperationException("恢复记录没有有效的蓝牙设备标识。");
         return new Config { InstanceId = id };
+    }
+    static bool ValidInstance(string id, string prefix)
+    {
+        return id != null && id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            && Regex.IsMatch(id.Substring(prefix.Length), @"\A[A-Za-z0-9&_.-]+\z");
     }
     internal static void Validate(Config c)
     {
-        if (c == null || String.IsNullOrWhiteSpace(c.InstanceId) || !c.InstanceId.StartsWith(AllowedPrefix, StringComparison.OrdinalIgnoreCase)
-            || c.InstanceId.IndexOf('"') >= 0 || c.InstanceId.IndexOf('\n') >= 0)
-            throw new InvalidOperationException("此版本仅允许接管已核对的 Intel 8087:0026 蓝牙功能。");
+        if (c == null || !ValidInstance(c.InstanceId, IntelPrefix) && !ValidInstance(c.InstanceId, MtPrefix))
+            throw new InvalidOperationException("仅支持 Intel 8087:0026 和 MT7922 13D3:3585 蓝牙设备。");
         if (!Regex.IsMatch(c.Address ?? "", @"\A(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\z"))
             throw new InvalidOperationException("耳机地址应为 XX:XX:XX:XX:XX:XX。");
-        if (!QualityKeys.Contains(c.Quality)) throw new InvalidOperationException("未知音质选项。");
+        if (!(c.IsMt7922 ? MtQualityKeys : QualityKeys).Contains(c.Quality)) throw new InvalidOperationException("未知音质选项。");
         if (!new[] { 44100, 48000, 96000, 192000 }.Contains(c.SampleRate)) throw new InvalidOperationException("不支持的采样率。");
         if (c.AfhPolicy != "auto" && c.AfhPolicy != "off") throw new InvalidOperationException("未知跳频策略。");
+        if (c.IsMt7922 && c.MtMediaFlushMs != 100 && c.MtMediaFlushMs != 250)
+            throw new InvalidOperationException("MT7922 音频包超时必须为 100 或 250 ms。");
         if (!String.IsNullOrWhiteSpace(c.Application) && !Regex.IsMatch(c.Application, @"\A[\p{L}\p{N}_. -]+\.exe\z", RegexOptions.IgnoreCase))
             throw new InvalidOperationException("应用名称只需填写文件名，例如 music.exe。");
     }
@@ -200,18 +224,28 @@ internal static class Program
         catch (WaitHandleCannotBeOpenedException) { return false; }
         catch (UnauthorizedAccessException) { return true; }
     }
-    internal static void CheckEngine(bool includePlayback = true)
+    static string EnginePath(Config config, bool driver)
     {
-        foreach (var item in new[] { new[] { "a2dpwb-core.exe", EngineIntegrity.Core }, new[] { "a2dpwb-driver.exe", EngineIntegrity.Driver } })
+        bool mt = config != null && config.IsMt7922;
+        return Path.Combine(mt ? MtEngine : Engine, (mt ? "bluecaster" : "a2dpwb") + (driver ? "-driver.exe" : "-core.exe"));
+    }
+    internal static void CheckEngine(Config config = null, bool includePlayback = true)
+    {
+        bool mt = config != null && config.IsMt7922;
+        foreach (bool driver in new[] { true, false })
         {
-            if (!includePlayback && item[0] == "a2dpwb-core.exe") continue;
-            string path = Path.Combine(Engine, item[0]);
+            if (!includePlayback && !driver) continue;
+            string path = EnginePath(config, driver);
+            string expected = mt
+                ? (driver ? "193071772F89B5FA0849A404C4E120BAB4667B7DC8BD987604FCBB4F7E20F786"
+                    : "84702113ED28440F79718E7A4620971A25455217880A08716EE5D956D4DAA215")
+                : (driver ? EngineIntegrity.Driver : EngineIntegrity.Core);
             if (!File.Exists(path)) throw new FileNotFoundException("缺少播放引擎文件", path);
             using (var sha = SHA256.Create()) using (var f = File.OpenRead(path))
-                if (!String.Equals(BitConverter.ToString(sha.ComputeHash(f)).Replace("-", ""), item[1], StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("引擎文件校验失败，请重新解压原始程序包：" + item[0]);
+                if (!String.Equals(BitConverter.ToString(sha.ComputeHash(f)).Replace("-", ""), expected, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("引擎文件校验失败：" + path);
         }
-        if (includePlayback) PrepareFirmware();
+        if (includePlayback && !mt) PrepareFirmware();
     }
     internal static void PrepareFirmware()
     {
@@ -246,17 +280,25 @@ internal static class Program
     }
     internal static Result Run(string exe, int timeout, params string[] arguments)
     {
-        using (var p = new Process { StartInfo = StartInfo(exe, arguments) })
+        return Run(StartInfo(exe, arguments), timeout);
+    }
+    static Result Run(ProcessStartInfo start, int timeout)
+    {
+        using (var p = new Process { StartInfo = start })
         {
             p.Start(); var output = p.StandardOutput.ReadToEndAsync(); var error = p.StandardError.ReadToEndAsync();
-            if (!p.WaitForExit(timeout)) { try { p.Kill(); } catch { } throw new TimeoutException(Path.GetFileName(exe) + " 超时；请查看恢复状态。"); }
+            if (!p.WaitForExit(timeout))
+            {
+                try { p.Kill(); p.WaitForExit(10000); } catch (InvalidOperationException) { }
+                throw new TimeoutException(Path.GetFileName(start.FileName) + " 超时；请查看恢复状态。");
+            }
             Task.WaitAll(output, error);
             return new Result { Code = p.ExitCode, Output = output.Result, Error = error.Result };
         }
     }
-    internal static Dictionary<string, object> Driver(params string[] arguments)
+    internal static Dictionary<string, object> Driver(Config config, params string[] arguments)
     {
-        var result = Run(Path.Combine(Engine, "a2dpwb-driver.exe"), 110000, arguments);
+        var result = Run(EnginePath(config, true), 110000, arguments);
         Log("driver " + arguments[0] + ": " + result.Output + result.Error);
         if (String.IsNullOrWhiteSpace(result.Output)) throw new InvalidOperationException("驱动工具未返回状态：" + result.Error);
         var json = Json.Deserialize<Dictionary<string, object>>(result.Output);
@@ -266,8 +308,32 @@ internal static class Program
     }
     internal static Dictionary<string, object> DriverState(Config c)
     {
-        return Child(Driver("state", c.InstanceId), "state");
+        var state = Child(Driver(c, "state", c.InstanceId), "state");
+        if (c.IsMt7922 && String.Equals(Get(Child(state, "driver"), "service"), "usbccgp", StringComparison.OrdinalIgnoreCase))
+            return Child(Driver(c, "state", MtBluetoothChild(c.InstanceId)), "state");
+        return state;
     }
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern uint CM_Locate_DevNodeW(out uint device, string instanceId, uint flags);
+    [DllImport("cfgmgr32.dll")]
+    static extern uint CM_Get_Child(out uint child, uint device, uint flags);
+    [DllImport("cfgmgr32.dll")]
+    static extern uint CM_Get_Sibling(out uint sibling, uint device, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern uint CM_Get_Device_IDW(uint device, StringBuilder instanceId, int length, uint flags);
+
+    static string MtBluetoothChild(string parentId)
+    {
+        uint parent, child, sibling;
+        var id = new StringBuilder(256);
+        if (CM_Locate_DevNodeW(out parent, parentId, 0) != 0 || CM_Get_Child(out child, parent, 0) != 0
+            || CM_Get_Sibling(out sibling, child, 0) != NoSuchDevnode
+            || CM_Get_Device_IDW(child, id, id.Capacity, 0) != 0 || !ValidInstance(id.ToString(), MtChildPrefix))
+            throw new InvalidOperationException("MT7922 的 USB 节点必须只有一个 MI_00 蓝牙子设备。");
+        return id.ToString();
+    }
+    const uint NoSuchDevnode = 0x0D;
     internal static Dictionary<string, object> Audio(params string[] arguments)
     {
         string helper = Path.Combine(Root, "AudioControl.exe");
@@ -346,6 +412,14 @@ internal static class Program
             (!String.IsNullOrEmpty(Get(state, "problem_code")) && Get(state, "problem_code") != "0"))
             throw new InvalidOperationException("蓝牙未处于正常的 Windows 驱动状态。请先点击“恢复 Windows 蓝牙”。");
     }
+    static void RequireMtComposite(Dictionary<string, object> state)
+    {
+        var driver = Child(state, "driver");
+        if (!Bool(state, "present") || !String.IsNullOrEmpty(Get(state, "problem_code"))
+            || !String.Equals(Get(driver, "service"), "usbccgp", StringComparison.OrdinalIgnoreCase)
+            || !String.Equals(Get(driver, "inf_name"), "usb.inf", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("MT7922 未使用正常的 USB 复合设备驱动。");
+    }
     internal static List<string> CoreArgs(Config c)
     {
         var a = new List<string> { "--cli", "-d", c.Address, "-u", c.InstanceId, "-c", "lhdcv5", "-q", EngineQuality(c),
@@ -371,6 +445,7 @@ internal static class Program
         settings["check_updates_on_startup"] = false; settings["start_with_windows"] = false;
         settings["le_audio_experimental"] = false; settings["remember_volume"] = false;
         settings["afh"] = config == null ? "auto" : config.AfhPolicy; settings["debug_mode"] = false;
+        if (config != null && config.IsMt7922) settings["adapter_id"] = config.InstanceId;
         Save(path, settings);
     }
     internal static bool IsAdaptive(Config c) { return c.Quality != null && c.Quality.StartsWith("abr", StringComparison.Ordinal); }
@@ -383,9 +458,15 @@ internal static class Program
     internal static Process StartResident(string directory, string instance, Config config = null)
     {
         PrepareResidentConfig(directory, config);
-        var start = StartInfo(Path.Combine(Engine, "a2dpwb-core.exe"), new[] { "--background" });
+        var start = StartInfo(EnginePath(config, false), new[] { "--background" });
         start.EnvironmentVariables["A2DPWB_CONFIG_DIR"] = directory;
         start.EnvironmentVariables["A2DPWB_INSTANCE"] = instance;
+        if (config != null && config.IsMt7922)
+        {
+            start.EnvironmentVariables["BLUECASTER_CONFIG_DIR"] = directory;
+            start.EnvironmentVariables["BLUECASTER_INSTANCE"] = instance;
+            start.EnvironmentVariables["BLUECASTER_MEDIA_FLUSH_MS"] = config.MtMediaFlushMs.ToString();
+        }
         start.EnvironmentVariables["LHDC_SWITCH_ABR_MAX_KBPS"] = (config == null ? 400 : AdaptiveCeiling(config)).ToString();
         start.EnvironmentVariables["LHDC_SWITCH_FIXED_KBPS"] = FixedBitrate(config).ToString();
         start.EnvironmentVariables["LHDC_SWITCH_ACTIVE_LINK"] = config == null || config.ActiveRadio ? "1" : "0";
@@ -418,11 +499,12 @@ internal static class Program
     }
     internal static int IpcSmokeTest()
     {
-        CheckEngine(); Process core = null; EngineClient client = null;
+        Config config = File.Exists(Path.Combine(Root, "settings.json")) ? LoadConfig() : null;
+        CheckEngine(config); Process core = null; EngineClient client = null;
         try
         {
             string instance = "lhdctest" + Process.GetCurrentProcess().Id;
-            core = StartResident(Path.Combine(Data, "ipc-test"), instance);
+            core = StartResident(Path.Combine(Data, "ipc-test"), instance, config);
             client = new EngineClient(instance); client.Connect(15000);
             client.Call("diag.subscribe", new { logs = "info", link = true });
             var snapshot = client.Call("state.snapshot", null);
@@ -431,7 +513,7 @@ internal static class Program
             var stream = Child(Child(snapshot, "result"), "stream");
             if (Get(stream, "state") != "idle") throw new Exception("IPC smoke test expected idle engine.");
             string variantPath=Path.Combine(Root,"variant.json");
-            string expectedBackend=File.Exists(variantPath)?Get(ReadObject(variantPath),"backend"):"";
+            string expectedBackend=(config == null || !config.IsMt7922) && File.Exists(variantPath)?Get(ReadObject(variantPath),"backend"):"";
             var timeout=Stopwatch.StartNew();
             while(expectedBackend.Length>0 && Get(Child(client.Telemetry(),"link"),"encoder_backend").Length==0 && timeout.ElapsedMilliseconds<3000) Thread.Sleep(100);
             if(expectedBackend.Length>0 && Get(Child(client.Telemetry(),"link"),"encoder_backend")!=expectedBackend) throw new Exception("IPC encoder backend does not match the test variant.");
@@ -451,7 +533,7 @@ internal static class Program
         try { using(var signal=EventWaitHandle.OpenExisting(StopSignalName)) signal.Set(); } catch(WaitHandleCannotBeOpenedException) { }
     }
 
-    internal static int Session(int parentId, long parentTicks)
+    internal static int Session(int parentId, long parentTicks, bool scanOnly = false)
     {
         if (!Admin()) throw new InvalidOperationException("接管与恢复需要管理员权限。");
         bool created;
@@ -461,94 +543,122 @@ internal static class Program
             if (!created) throw new InvalidOperationException("另一个播放或恢复会话正在运行。");
             stopSignal.Reset();
             Process core = null; EngineClient client = null; bool restoreNeeded = false; string failure = null;
+            int? scanExitCode = null;
+            bool scanPassed = false;
             try
             {
-                CheckEngine(); Config c = LoadConfig();
-                if (c.ExclusiveOutput && !c.TestTone)
+                Config c = LoadConfig(); CheckEngine(c);
+                if (scanOnly && !c.IsMt7922) throw new InvalidOperationException("扫描测试需要先配置 MT7922。");
+                if (!scanOnly && c.ExclusiveOutput && !c.TestTone)
                 {
                     c.AudioDeviceId = FindCable();
                     if (String.IsNullOrEmpty(c.AudioDeviceId)) throw new InvalidOperationException("请先点击“安装 VB-CABLE”，在官方安装器中安装虚拟声卡；按其提示重启后再播放。");
                 }
-                if (!ParentAlive(parentId, parentTicks)) throw new InvalidOperationException("控制窗口已关闭。");
+                if (!scanOnly && !ParentAlive(parentId, parentTicks)) throw new InvalidOperationException("控制窗口已关闭。");
                 if (File.Exists(Journal)) throw new InvalidOperationException("检测到上次未完成的恢复记录，请先恢复蓝牙。");
                 Status("preparing", "正在核对原驱动并导出备份……");
-                var state = DriverState(c); RequireHealthyBluetooth(state);
-                string inf = Get(Child(state, "driver"), "inf_name");
+                var state = Child(Driver(c, "state", c.InstanceId), "state");
+                string bluetoothId = c.IsMt7922 ? MtBluetoothChild(c.InstanceId) : c.InstanceId;
+                var bluetoothState = c.IsMt7922 ? Child(Driver(c, "state", bluetoothId), "state") : state;
+                RequireHealthyBluetooth(bluetoothState);
+                if (c.IsMt7922) RequireMtComposite(state);
+                string inf = Get(Child(bluetoothState, "driver"), "inf_name");
                 if (!Regex.IsMatch(inf, @"\Aoem\d+\.inf\z", RegexOptions.IgnoreCase))
-                    throw new InvalidOperationException("未识别到可导出的 Intel OEM 驱动，停止接管。");
+                    throw new InvalidOperationException("未识别到可导出的蓝牙 OEM 驱动，停止接管。");
                 string backup = Path.Combine(Data, "driver-backup", DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));
                 Directory.CreateDirectory(backup);
                 var export = Run(Path.Combine(Environment.SystemDirectory, "pnputil.exe"), 60000, "/export-driver", inf, backup);
                 Log(export.Output + export.Error);
                 if (export.Code != 0 || Directory.GetFiles(backup, "*.inf", SearchOption.AllDirectories).Length == 0)
                     throw new InvalidOperationException("原驱动备份失败，未切换驱动。");
+                string engineConfig = Path.Combine(Data, c.IsMt7922 ? "mt7922-engine" : "engine-config");
+                if (c.IsMt7922)
+                {
+                    string firmware = Directory.GetFiles(backup, MtFirmware, SearchOption.AllDirectories).SingleOrDefault();
+                    if (firmware == null) throw new FileNotFoundException("驱动包中缺少 MT7922 固件。", MtFirmware);
+                    string directory = Path.Combine(engineConfig, "firmware", "mediatek");
+                    Directory.CreateDirectory(directory);
+                    File.Copy(firmware, Path.Combine(directory, MtFirmware), true);
+                }
                 // Persist BEFORE the first mutation: even a crashed assign helper has a recovery record.
                 Save(Journal, new { instance_id = c.InstanceId, previous = Child(state, "driver"), original_state = state,
-                    audio_defaults = Audio("defaults"), backup = backup, created = DateTime.UtcNow.ToString("o") });
+                    bluetooth_id = bluetoothId, bluetooth_driver = Child(bluetoothState, "driver"),
+                    audio_defaults = scanOnly ? null : Audio("defaults"), backup = backup, created = DateTime.UtcNow.ToString("o") });
                 restoreNeeded = true;
-                if (stopSignal.WaitOne(0) || File.Exists(StopFile) || !ParentAlive(parentId, parentTicks)) throw new OperationCanceledException("已取消接管。");
-                Status("assigning", "正在把 Intel 蓝牙交给 LHDC 程序……");
-                Driver("assign", c.InstanceId);
-                if (stopSignal.WaitOne(0) || File.Exists(StopFile) || !ParentAlive(parentId, parentTicks)) throw new OperationCanceledException("已停止，开始恢复。");
-                if (c.ExclusiveOutput && !c.TestTone) RouteToCable(c.AudioDeviceId);
-                Status("connecting", "正在连接耳机；首次使用请把耳机置于配对模式……");
-                // Resident mode exposes measured link counters and AVRCP volume.
-                // Its default USB selection is safe only when our adapter is the
-                // sole WinUSB Bluetooth radio. Refuse ambiguity before opening HCI.
-                var adapters = Driver("list")["adapters"] as System.Collections.IEnumerable;
-                var winusb = new List<Dictionary<string, object>>();
-                foreach (object adapter in adapters) { var d = adapter as Dictionary<string, object>; if (Get(d, "kind") == "winusb") winusb.Add(d); }
+                if (!scanOnly && (stopSignal.WaitOne(0) || File.Exists(StopFile) || !ParentAlive(parentId, parentTicks))) throw new OperationCanceledException("已取消接管。");
+                Status("assigning", "正在把蓝牙控制器交给 LHDC 程序……");
+                Driver(c, "assign", c.InstanceId);
+                // The resident engine can fall back to another radio. Check the available set before starting it.
+                var adapters = Driver(c, "list")["adapters"] as System.Collections.IEnumerable;
+                var winusb = adapters.Cast<Dictionary<string, object>>().Where(d => Get(d, "kind") == "winusb").ToList();
                 if (winusb.Count != 1 || !String.Equals(Get(winusb[0], "instance_id"), c.InstanceId, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("检测到多个可被接管的蓝牙控制器，停止以避免选择错误设备。");
-                core = StartResident(Path.Combine(Data, "engine-config"), EngineClient.Instance, c);
-                client = new EngineClient(EngineClient.Instance); client.LogReceived = Log; client.Connect(15000);
-                client.Call("diag.subscribe", new { logs = "info", link = true });
-                client.Call("stream.start_custom", CustomStream(c));
-                var connection = Stopwatch.StartNew(); bool reported = false; string volumeSequence = File.Exists(VolumeFile) ? Get(ReadObject(VolumeFile), "sequence") : ""; long lastCsv = 0, lastLive = -250, volumeActiveUntil=0;
-                string csv = Path.Combine(Data, "link-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv");
-                File.WriteAllText(csv, "utc,codec,encoder_kbps,tx_kbps,queue,dropped,capture_dropped,rssi,link_quality,tx_power_dbm,tx_power_max_dbm,link_mode,link_policy,afh_in_use,send_gaps_30ms,send_gap_max_us,capture_discontinuities,encoder_backend,queue_audio_us,queue_wait_us,queue_wait_max_us,pacing_late_max_us,pacing_rebases\r\n", Encoding.UTF8);
-                while (!core.WaitForExit(connection.ElapsedMilliseconds<volumeActiveUntil?50:250))
+                    throw new InvalidOperationException("接管后无法确认唯一的目标 WinUSB 蓝牙控制器。");
+                if (scanOnly)
                 {
-                    if (stopSignal.WaitOne(0) || File.Exists(StopFile) || !ParentAlive(parentId, parentTicks)) break;
-                    var live = client.Telemetry(); var stream = Child(live, "stream"); var info = Child(stream, "info"); var link = Child(live, "link");
-                    if(connection.ElapsedMilliseconds-lastLive>=(connection.ElapsedMilliseconds<volumeActiveUntil?100:250)) { Save(LiveFile, live); lastLive=connection.ElapsedMilliseconds; }
-                    if (!String.IsNullOrEmpty(client.LastError)) throw new InvalidOperationException("实时接口断开：" + client.LastError);
-                    if (Get(stream, "state") == "error")
-                    {
-                        string key = Get(Child(stream, "message"), "key");
-                        throw new InvalidOperationException(key == "error.connect_auth_failed" ? "配对认证失败，请将耳机置于配对模式后重新连接。" : "播放失败：" + key);
-                    }
-                    if (Get(stream, "state") == "streaming")
-                    {
-                        if (!Get(info, "codec").StartsWith("LHDC", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("引擎报告的编码并非 LHDC，已停止。");
-                        if (!reported) { Status("streaming", "LHDC v5 播放中，实时数据已连接。"); reported = true; }
-                    }
-                    if (File.Exists(VolumeFile))
-                    {
-                        var request = ReadObject(VolumeFile); string seq = Get(request, "sequence");
-                        if (seq != volumeSequence)
-                        {
-                            volumeSequence = seq; int volume = Convert.ToInt32(request["volume"]);
-                            if (volume < 0 || volume > 127) throw new InvalidOperationException("耳机音量请求越界。");
-                            client.Call("stream.set_volume", new { volume = volume });
-                            volumeActiveUntil=connection.ElapsedMilliseconds+1800;
-                        }
-                    }
-                    if (connection.ElapsedMilliseconds - lastCsv >= 1000)
-                    {
-                        lastCsv = connection.ElapsedMilliseconds;
-                        File.AppendAllText(csv, String.Join(",", DateTime.UtcNow.ToString("o"), Get(info, "codec"),
-                            LiveData.Number(link, "encoder_kbps") > 0 ? Get(link, "encoder_kbps") : Get(info, "bitrate_kbps"),
-                            (LiveData.Number(link, "bytes_per_second") * .008).ToString("F1", System.Globalization.CultureInfo.InvariantCulture),
-                            Get(link, "queue_depth"), Get(link, "dropped"), Get(link, "capture_dropped"), Get(link, "rssi"),
-                            Get(link,"link_quality"),Get(link,"tx_power_dbm"),Get(link,"tx_power_max_dbm"),Get(link,"link_mode"),Get(link,"link_policy"),Get(link,"afh_in_use"),
-                            Get(link,"send_gaps_30ms"),Get(link,"send_gap_max_us"),Get(link,"capture_discontinuities"),
-                            Get(link,"encoder_backend"),Get(link,"queue_audio_us"),Get(link,"queue_wait_us"),Get(link,"queue_wait_max_us"),Get(link,"pacing_late_max_us"),Get(link,"pacing_rebases")) + "\r\n", Encoding.UTF8);
-                    }
-                    if (!reported && connection.Elapsed.TotalSeconds > 120)
-                        throw new TimeoutException("120 秒内未确认 LHDC 播放；已停止并准备恢复蓝牙。请检查耳机配对模式及日志。");
+                    var start = StartInfo(EnginePath(c, false), new[] { "--cli", "-u", c.InstanceId, "--scan", "8" });
+                    start.EnvironmentVariables["BLUECASTER_CONFIG_DIR"] = engineConfig;
+                    start.EnvironmentVariables["BLUECASTER_INSTANCE"] = "lhdcswitch-scan";
+                    var scan = Run(start, 45000);
+                    scanExitCode = scan.Code;
+                    scanPassed = scan.Code == 0 && (scan.Output.Contains("HCI ready") || scan.Error.Contains("HCI ready"));
+                    Log(scan.Output + scan.Error);
+                    if (!scanPassed) throw new InvalidOperationException("MT7922 扫描未完成，请查看日志。");
                 }
-                if (core.HasExited) { core.WaitForExit(); failure = "播放引擎已退出（" + core.ExitCode + "）。"; }
+                else
+                {
+                    if (stopSignal.WaitOne(0) || File.Exists(StopFile) || !ParentAlive(parentId, parentTicks)) throw new OperationCanceledException("已停止，开始恢复。");
+                    if (c.ExclusiveOutput && !c.TestTone) RouteToCable(c.AudioDeviceId);
+                    Status("connecting", "正在连接耳机；首次使用请把耳机置于配对模式……");
+                    core = StartResident(engineConfig, EngineClient.Instance, c);
+                    client = new EngineClient(EngineClient.Instance); client.LogReceived = Log; client.Connect(15000);
+                    client.Call("diag.subscribe", new { logs = "info", link = true });
+                    client.Call("stream.start_custom", CustomStream(c));
+                    var connection = Stopwatch.StartNew(); bool reported = false; string volumeSequence = File.Exists(VolumeFile) ? Get(ReadObject(VolumeFile), "sequence") : ""; long lastCsv = 0, lastLive = -250, volumeActiveUntil=0;
+                    string csv = Path.Combine(Data, "link-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv");
+                    File.WriteAllText(csv, "utc,codec,encoder_kbps,tx_kbps,queue,dropped,capture_dropped,rssi,link_quality,tx_power_dbm,tx_power_max_dbm,link_mode,link_policy,afh_in_use,send_gaps_30ms,send_gap_max_us,capture_discontinuities,encoder_backend,queue_audio_us,queue_wait_us,queue_wait_max_us,pacing_late_max_us,pacing_rebases\r\n", Encoding.UTF8);
+                    while (!core.WaitForExit(connection.ElapsedMilliseconds<volumeActiveUntil?50:250))
+                    {
+                        if (stopSignal.WaitOne(0) || File.Exists(StopFile) || !ParentAlive(parentId, parentTicks)) break;
+                        var live = client.Telemetry(); var stream = Child(live, "stream"); var info = Child(stream, "info"); var link = Child(live, "link");
+                        if(connection.ElapsedMilliseconds-lastLive>=(connection.ElapsedMilliseconds<volumeActiveUntil?100:250)) { SaveLive(LiveFile, live); lastLive=connection.ElapsedMilliseconds; }
+                        if (!String.IsNullOrEmpty(client.LastError)) throw new InvalidOperationException("实时接口断开：" + client.LastError);
+                        if (Get(stream, "state") == "error")
+                        {
+                            string key = Get(Child(stream, "message"), "key");
+                            throw new InvalidOperationException(key == "error.connect_auth_failed" ? "配对认证失败，请将耳机置于配对模式后重新连接。" : "播放失败：" + key);
+                        }
+                        if (Get(stream, "state") == "streaming")
+                        {
+                            if (!Get(info, "codec").StartsWith("LHDC", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("引擎报告的编码并非 LHDC，已停止。");
+                            if (!reported) { Status("streaming", "LHDC v5 播放中，实时数据已连接。"); reported = true; }
+                        }
+                        if (File.Exists(VolumeFile))
+                        {
+                            var request = ReadObject(VolumeFile); string seq = Get(request, "sequence");
+                            if (seq != volumeSequence)
+                            {
+                                volumeSequence = seq; int volume = Convert.ToInt32(request["volume"]);
+                                if (volume < 0 || volume > 127) throw new InvalidOperationException("耳机音量请求越界。");
+                                client.Call("stream.set_volume", new { volume = volume });
+                                volumeActiveUntil=connection.ElapsedMilliseconds+1800;
+                            }
+                        }
+                        if (connection.ElapsedMilliseconds - lastCsv >= 1000)
+                        {
+                            lastCsv = connection.ElapsedMilliseconds;
+                            File.AppendAllText(csv, String.Join(",", DateTime.UtcNow.ToString("o"), Get(info, "codec"),
+                                LiveData.Number(link, "encoder_kbps") > 0 ? Get(link, "encoder_kbps") : Get(info, "bitrate_kbps"),
+                                (LiveData.Number(link, "bytes_per_second") * .008).ToString("F1", System.Globalization.CultureInfo.InvariantCulture),
+                                Get(link, "queue_depth"), Get(link, "dropped"), Get(link, "capture_dropped"), Get(link, "rssi"),
+                                Get(link,"link_quality"),Get(link,"tx_power_dbm"),Get(link,"tx_power_max_dbm"),Get(link,"link_mode"),Get(link,"link_policy"),Get(link,"afh_in_use"),
+                                Get(link,"send_gaps_30ms"),Get(link,"send_gap_max_us"),Get(link,"capture_discontinuities"),
+                                Get(link,"encoder_backend"),Get(link,"queue_audio_us"),Get(link,"queue_wait_us"),Get(link,"queue_wait_max_us"),Get(link,"pacing_late_max_us"),Get(link,"pacing_rebases")) + "\r\n", Encoding.UTF8);
+                        }
+                        if (!reported && connection.Elapsed.TotalSeconds > 120)
+                            throw new TimeoutException("120 秒内未确认 LHDC 播放；已停止并准备恢复蓝牙。请检查耳机配对模式及日志。");
+                    }
+                    if (core.HasExited) { core.WaitForExit(); failure = "播放引擎已退出（" + core.ExitCode + "）。"; }
+                }
             }
             catch (Exception ex) { failure = ex.Message; Log(ex.ToString()); }
             finally
@@ -569,10 +679,13 @@ internal static class Program
                 {
                     Status("restore_failed", "恢复未完成：" + ex.Message + "。请运行“恢复蓝牙.cmd”。备份和恢复记录已保留。");
                 });
-                Save(LiveFile, new { timestamp = DateTime.UtcNow.ToString("o"), active = false });
+                SaveLive(LiveFile, new { timestamp = DateTime.UtcNow.ToString("o"), active = false });
                 if (!restoreNeeded) Status("error", failure ?? "会话未启动。");
             }
-            return File.Exists(Journal) ? 1 : 0;
+            bool pending = File.Exists(Journal);
+            if (scanOnly)
+                Save(Path.Combine(Data, "mt7922-scan.json"), new { passed = scanPassed && !pending, exit_code = scanExitCode, recovery_pending = pending });
+            return pending || (scanOnly && !scanPassed) ? 1 : 0;
         }
     }
 
@@ -583,7 +696,7 @@ internal static class Program
         using (var gate = new Mutex(true, @"Local\LHDC-Switch-Session", out created))
         {
             if (!created) { RequestStop("stop"); return 1; }
-            try { CheckEngine(false); Restore(null); return 0; }
+            try { Restore(null); return 0; }
             catch (Exception ex) { Status("restore_failed", "恢复未通过验证：" + ex.Message + "。恢复记录与备份已保留。"); return 1; }
         }
     }
@@ -599,16 +712,36 @@ internal static class Program
         string driverError = null, audioError = null;
         try
         {
-            if (record != null) Driver("restore", c.InstanceId, "--previous", "@" + Journal);
-            else Driver("restore", c.InstanceId);
-            var after = DriverState(c); RequireHealthyBluetooth(after);
-            if (record != null)
+            CheckEngine(c, false);
+            var state = Child(Driver(c, "state", c.InstanceId), "state");
+            if (record != null || Get(state, "kind") == "winusb")
             {
-                var expected = Child(record, "previous"); var actual = Child(after, "driver");
-                foreach (string key in new[] { "inf_name", "service", "version" })
-                    if (!String.Equals(Get(expected, key), Get(actual, key), StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("Windows 已加载蓝牙驱动，但与备份的 " + key + " 不同；请查看日志。");
+                if (record != null) Driver(c, "restore", c.InstanceId, "--previous", "@" + Journal);
+                else Driver(c, "restore", c.InstanceId);
+                state = Child(Driver(c, "state", c.InstanceId), "state");
             }
+            VerifyRestoredDriver(Child(record, "previous"), state);
+            if (c.IsMt7922)
+            {
+                RequireMtComposite(state);
+                var wait = Stopwatch.StartNew();
+                while (true)
+                {
+                    try
+                    {
+                        string child = MtBluetoothChild(c.InstanceId);
+                        if (record != null && !String.Equals(child, Get(record, "bluetooth_id"), StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException("恢复后的 MT7922 蓝牙设备实例与记录不符。");
+                        var bluetooth = Child(Driver(c, "state", child), "state");
+                        RequireHealthyBluetooth(bluetooth);
+                        VerifyRestoredDriver(Child(record, "bluetooth_driver"), bluetooth);
+                        break;
+                    }
+                    catch (InvalidOperationException) { if (wait.ElapsedMilliseconds >= 15000) throw; }
+                    Thread.Sleep(500);
+                }
+            }
+            else RequireHealthyBluetooth(state);
         }
         catch (Exception ex) { driverError = ex.Message; Log(ex.ToString()); }
         // Even if Bluetooth restoration fails, give physical speakers back.
@@ -623,19 +756,29 @@ internal static class Program
         }
         Status("restored", "Windows 蓝牙及原播放设备已恢复。" + (String.IsNullOrEmpty(reason) ? "" : "\r\n" + reason));
     }
+    static void VerifyRestoredDriver(Dictionary<string, object> expected, Dictionary<string, object> state)
+    {
+        if (expected == null) return;
+        var actual = Child(state, "driver");
+        foreach (string key in new[] { "inf_name", "service", "version" })
+            if (!String.Equals(Get(expected, key), Get(actual, key), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Windows 加载的驱动与备份的 " + key + " 不同。");
+    }
     internal static void Diagnose()
     {
-        CheckEngine(); Config c = LoadConfig();
+        Config c = LoadConfig(); CheckEngine(c);
         var state = DriverState(c);
-        Save(Path.Combine(Data, "diagnostics.json"), new { engine = "A2DPWB 2.0.1", target = c, driver = state,
+        Save(Path.Combine(Data, "diagnostics.json"), new { engine = c.IsMt7922 ? "BlueCaster 3.0.6" : "A2DPWB 2.0.1", target = c, driver = state,
             audio = Audio("snapshot"), recovery_pending = File.Exists(Journal), arguments = CoreArgs(c), generated = DateTime.UtcNow.ToString("o") });
     }
 }
 
 internal sealed class Config
 {
-    public Config() { ExclusiveOutput = true; AfhPolicy = "auto"; ActiveRadio = true; CloseToTray = true; }
+    public Config() { ExclusiveOutput = true; AfhPolicy = "auto"; ActiveRadio = true; CloseToTray = true; MtMediaFlushMs = 250; }
     public string InstanceId { get; set; }
+    [ScriptIgnore]
+    public bool IsMt7922 { get { return InstanceId != null && InstanceId.StartsWith(Program.MtPrefix, StringComparison.OrdinalIgnoreCase); } }
     public string Address { get; set; }
     public string Headphone { get; set; }
     public string Quality { get; set; }
@@ -645,6 +788,7 @@ internal sealed class Config
     public bool ExclusiveOutput { get; set; }
     public string AudioDeviceId { get; set; }
     public string AfhPolicy { get; set; }
+    public int MtMediaFlushMs { get; set; }
     public bool ActiveRadio { get; set; }
     public bool CloseToTray { get; set; }
 }
@@ -656,7 +800,17 @@ internal static class Tests
     {
         var checks = new List<string>();
         Action<bool, string> check = (ok, name) => { if (!ok) throw new Exception("FAILED: " + name); checks.Add(name); };
-        var c = Program.LoadConfig(); c.Quality = "sq";
+        var installed = Program.LoadConfig();
+        if (installed.IsMt7922)
+        {
+            var invalid = new Config { InstanceId = @"USB\VID_13D3&PID_3585&MI_00\123" };
+            bool invalidChild = false;
+            try { Program.Validate(invalid); } catch (InvalidOperationException ex) { invalidChild = ex.Message.Contains("13D3:3585"); }
+            check(invalidChild, "MT7922 attaches only to its validated composite USB node");
+        }
+        var c = Program.LoadConfig();
+        c.InstanceId = Program.IntelPrefix + "CONFIGURE_ME";
+        c.Quality = "sq";
         check(Program.Quote(@"D:\音频 文件\") == "\"D:\\音频 文件\\\\\"", "Windows argument quoting / Unicode / trailing slash");
         var args = Program.CoreArgs(c);
         check(args.Contains("lhdcv5") && args.Contains(c.InstanceId) && !args.Contains("auto"), "explicit target and LHDC only");
@@ -685,6 +839,14 @@ internal static class Tests
         string p = Path.Combine(Program.Data, "selftest-atomic.json");
         Program.Save(p, new { phase = "one" }); Program.Save(p, new { phase = "two" });
         check(Program.Get(Program.ReadObject(p), "phase") == "two", "atomic persistent journal writes"); File.Delete(p);
+        Program.SaveLive(p, new { sequence = 1 });
+        using (File.Open(p, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Program.SaveLive(p, new { sequence = 2 });
+            check(Program.Get(Program.ReadObject(p), "sequence") == "1", "external reader cannot interrupt playback by locking telemetry");
+        }
+        Program.SaveLive(p, new { sequence = 3 });
+        check(Program.Get(Program.ReadObject(p), "sequence") == "3", "telemetry resumes after external reader closes"); File.Delete(p);
         check(!Program.ParentAlive(Int32.MaxValue, 0), "detect dead controller process");
         var steps = new List<string>();
         RecoveryFlow.Finish(true, () => steps.Add("release"), () => steps.Add("restore"), ex => steps.Add("error"));
@@ -704,6 +866,7 @@ internal static class Tests
         check(Program.Json.Deserialize<Config>("{}").ExclusiveOutput, "existing settings default to dedicated virtual output");
         var radioDefaults=Program.Json.Deserialize<Config>("{}");
         check(radioDefaults.ActiveRadio && radioDefaults.AfhPolicy=="auto", "existing settings enable audio link policy and automatic AFH");
+        check(radioDefaults.MtMediaFlushMs == 250, "existing MT7922 settings default to 250 ms controller flush");
         check(radioDefaults.CloseToTray,"close-to-tray defaults on for existing settings");
         var volumeModel=new VolumePresentation();var volumeNow=DateTime.UtcNow;
         volumeModel.Observe(56,volumeNow);volumeModel.Request(32,volumeNow);volumeModel.Observe(56,volumeNow.AddMilliseconds(100));
@@ -736,9 +899,10 @@ internal static class Tests
         var captureLoss = new Dictionary<string, object> { { "capture_dropped", 240 }, { "dropped", 0 } };
         check(LiveData.Health(captureLoss, prior).StartsWith("采集丢帧"), "diagnosis distinguishes capture loss");
         check(LiveData.Health(new Dictionary<string, object> { { "dropped", 2 } }, prior).StartsWith("发送队列"), "diagnosis distinguishes local send loss");
+        check(LiveData.Health(new Dictionary<string, object> { { "link_details", new Dictionary<string, object> { { "failed_contacts_stream", 3 } } } }, prior).StartsWith("无线链路"), "diagnosis identifies controller contact failures");
         check(!LiveData.Health(new Dictionary<string, object> {{"queue_audio_us",40000},{"queue_wait_us",22000}},prior).StartsWith("主机发送拥塞"),"normal pair of 20 ms packets does not report persistent congestion");
         check(LiveData.Health(new Dictionary<string, object> {{"queue_audio_us",80000},{"queue_wait_us",75000}},prior).StartsWith("主机发送拥塞"),"diagnosis still reports actual sustained backlog");
-        Program.CheckEngine(); check(true, "pinned engine SHA256");
+        Program.CheckEngine(installed); check(true, "pinned engine SHA256");
         Program.Diagnose(); check(true, "real read-only driver query");
         Program.Save(Path.Combine(Program.Data, "selftest-results.json"), new { passed = checks.Count, checks = checks, hardware_mutations = 0 });
         return 0;
