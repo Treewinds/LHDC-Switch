@@ -22,6 +22,7 @@ internal static class Program
     internal static readonly string Data = Path.Combine(Root, "data");
     internal static readonly string Engine = Path.Combine(Root, "engine", "A2DPWB-2.0.1");
     internal static readonly string MtEngine = Path.Combine(Root, "engine", "BlueCaster-3.0.6");
+    internal static readonly string MtAospEngine = Path.Combine(Root, "engine", "BlueCaster-3.0.6-AOSP");
     internal static readonly string Journal = Path.Combine(Data, "pending-restore.json");
     internal static readonly string StatusFile = Path.Combine(Data, "status.json");
     internal static readonly string StopFile = Path.Combine(Data, "stop.request");
@@ -39,6 +40,7 @@ internal static class Program
     const string MtFirmware = "BT_RAM_CODE_MT7922_1_1_hdr.bin";
     internal static readonly string[] QualityKeys={"abr900","abr1000","abr800","abr750","abr700","abr500","abr","mq","sq","fixed700","fixed750","fixed800","mhq","hq"};
     internal static readonly string[] MtQualityKeys = { "abr", "mq", "sq", "mhq", "hq" };
+    internal static bool MtAospEnabled { get { return String.Equals(Environment.GetEnvironmentVariable("LHDC_MT7922_AOSP"), "1", StringComparison.Ordinal); } }
     internal static JavaScriptSerializer Json { get { return new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 }; } }
     internal static string VariantLabel { get { string path=Path.Combine(Root,"variant.json"); return File.Exists(path)?Get(ReadObject(path),"label"):""; } }
 
@@ -227,7 +229,7 @@ internal static class Program
     static string EnginePath(Config config, bool driver)
     {
         bool mt = config != null && config.IsMt7922;
-        return Path.Combine(mt ? MtEngine : Engine, (mt ? "bluecaster" : "a2dpwb") + (driver ? "-driver.exe" : "-core.exe"));
+        return Path.Combine(mt ? (MtAospEnabled ? MtAospEngine : MtEngine) : Engine, (mt ? "bluecaster" : "a2dpwb") + (driver ? "-driver.exe" : "-core.exe"));
     }
     internal static void CheckEngine(Config config = null, bool includePlayback = true)
     {
@@ -238,7 +240,7 @@ internal static class Program
             string path = EnginePath(config, driver);
             string expected = mt
                 ? (driver ? "193071772F89B5FA0849A404C4E120BAB4667B7DC8BD987604FCBB4F7E20F786"
-                    : "84702113ED28440F79718E7A4620971A25455217880A08716EE5D956D4DAA215")
+                    : (MtAospEnabled ? "14D91237B2C03479962DB42C09D049F6167D8FAF79F505469CDC3CC424EDA81E" : "84702113ED28440F79718E7A4620971A25455217880A08716EE5D956D4DAA215"))
                 : (driver ? EngineIntegrity.Driver : EngineIntegrity.Core);
             if (!File.Exists(path)) throw new FileNotFoundException("缺少播放引擎文件", path);
             using (var sha = SHA256.Create()) using (var f = File.OpenRead(path))
@@ -768,7 +770,7 @@ internal static class Program
     {
         Config c = LoadConfig(); CheckEngine(c);
         var state = DriverState(c);
-        Save(Path.Combine(Data, "diagnostics.json"), new { engine = c.IsMt7922 ? "BlueCaster 3.0.6" : "A2DPWB 2.0.1", target = c, driver = state,
+        Save(Path.Combine(Data, "diagnostics.json"), new { engine = c.IsMt7922 ? (MtAospEnabled ? "BlueCaster 3.0.6 · AOSP Rust" : "BlueCaster 3.0.6") : "A2DPWB 2.0.1", target = c, driver = state,
             audio = Audio("snapshot"), recovery_pending = File.Exists(Journal), arguments = CoreArgs(c), generated = DateTime.UtcNow.ToString("o") });
     }
 }

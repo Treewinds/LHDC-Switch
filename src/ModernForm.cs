@@ -28,7 +28,7 @@ internal sealed partial class MainForm : Form
     {
         SuspendLayout(); AutoScaleDimensions = new SizeF(96F, 96F); AutoScaleMode = AutoScaleMode.Dpi;
         config = Program.LoadConfig();
-        string variant = config.IsMt7922 ? "BlueCaster 3.0.6" : Program.VariantLabel;
+        string variant = config.IsMt7922 ? (Program.MtAospEnabled ? "BlueCaster 3.0.6 · AOSP Rust" : "BlueCaster 3.0.6") : Program.VariantLabel;
         Text = "LHDC Switch · 耳机控制台" + (variant.Length > 0 ? " · " + variant : "");
         Font = new Font("Microsoft YaHei UI", 10F); BackColor = Bg; ForeColor = Color.White;
         ClientSize = new Size(1010, 660); MinimumSize = new Size(1026, 699); MaximizeBox = false;
@@ -269,7 +269,7 @@ internal sealed partial class MainForm : Form
                     format.Text = (LiveData.Number(info, "sample_rate") / 1000).ToString("0.#") + " kHz";
                     bool capped = Program.Bool(info, "bitrate_capped"), abr = Program.Bool(info, "abr");
                     string ceiling = LiveData.Number(data, "peer_max_kbps") > 0 ? "耳机上限 " + Program.Get(data, "peer_max_kbps") + " kbps  ·  " : "";
-                    protocolCaption.Text = "当前音频协议 · " + (config.IsMt7922 ? "BlueCaster" : Program.Get(link, "encoder_backend"));
+            protocolCaption.Text = "当前音频协议 · " + (config.IsMt7922 ? (Program.MtAospEnabled ? "BlueCaster / AOSP Rust" : "BlueCaster") : Program.Get(link, "encoder_backend"));
                     codecSub.Text = ceiling + "24-bit  ·  " + (abr ? (config.IsMt7922 ? "自动码率" : hasLiveRate ? "自动上限 " + Program.Get(data, "adaptive_max_kbps") + " kbps" : "自动码率（编码初始值）") : capped ? "码率受耳机限制" : "固定码率");
                     string sample = Program.Get(link, "time_ms");
                     if (sample.Length > 0 && sample != lastLink)
