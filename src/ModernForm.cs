@@ -190,14 +190,14 @@ internal sealed partial class MainForm : Form
             var active = new CheckBox { Text="播放期间避免 Sniff 省电模式", Checked=config.ActiveRadio, ForeColor=Color.White };
             active.Visible = !config.IsMt7922;
             active.SetBounds(24,105,595,30); dialog.Controls.Add(active);
-            var flush = new CheckBox { Text = "MT7922 允许音频包等待 250 ms（可能增加延迟）", Checked = config.MtMediaFlushMs == 250, ForeColor = Color.White };
+            var flush = new CheckBox { Text = "MT7922 允许音频包等待 150 ms（可能增加延迟）", Checked = config.MtMediaFlushMs == 150, ForeColor = Color.White };
             flush.Visible = config.IsMt7922;
             flush.SetBounds(24,105,595,30); dialog.Controls.Add(flush);
             LabelAt(dialog,"自动跳频在 5 / 6 GHz Wi-Fi 下不屏蔽 Wi-Fi 信道；无需手动强推。",24,144,600,29,10,Muted);
             var readings=LabelAt(dialog,"",24,187,600,144,10,Color.White);
             LabelAt(dialog,"链路质量是控制器的 0–255 读数；功率由硬件调节。未读取时显示 —。",24,338,600,28,9.5F,Muted);
             var save=ButtonAt(dialog,"保存，下次连接生效",24,386,596,40,Accent,Bg);
-            save.Click += (s,e) => { config.AfhPolicy=policy.SelectedIndex==1 ? "off" : "auto"; config.ActiveRadio=active.Checked; config.MtMediaFlushMs = flush.Checked ? 250 : 100;
+            save.Click += (s,e) => { config.AfhPolicy=policy.SelectedIndex==1 ? "off" : "auto"; config.ActiveRadio=active.Checked; config.MtMediaFlushMs = flush.Checked ? 150 : 100;
                 Program.Validate(config); Program.Save(Path.Combine(Program.Root,"settings.json"),config); dialog.Close(); };
             Action update=()=>{
                 try {

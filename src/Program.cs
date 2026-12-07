@@ -192,8 +192,8 @@ internal static class Program
         if (!(c.IsMt7922 ? MtQualityKeys : QualityKeys).Contains(c.Quality)) throw new InvalidOperationException("未知音质选项。");
         if (!new[] { 44100, 48000, 96000, 192000 }.Contains(c.SampleRate)) throw new InvalidOperationException("不支持的采样率。");
         if (c.AfhPolicy != "auto" && c.AfhPolicy != "off") throw new InvalidOperationException("未知跳频策略。");
-        if (c.IsMt7922 && c.MtMediaFlushMs != 100 && c.MtMediaFlushMs != 250)
-            throw new InvalidOperationException("MT7922 音频包超时必须为 100 或 250 ms。");
+        if (c.IsMt7922 && c.MtMediaFlushMs != 100 && c.MtMediaFlushMs != 150 && c.MtMediaFlushMs != 250)
+            throw new InvalidOperationException("MT7922 音频包超时必须为 100、150 或 250 ms。");
         if (!String.IsNullOrWhiteSpace(c.Application) && !Regex.IsMatch(c.Application, @"\A[\p{L}\p{N}_. -]+\.exe\z", RegexOptions.IgnoreCase))
             throw new InvalidOperationException("应用名称只需填写文件名，例如 music.exe。");
     }
@@ -775,7 +775,7 @@ internal static class Program
 
 internal sealed class Config
 {
-    public Config() { ExclusiveOutput = true; AfhPolicy = "auto"; ActiveRadio = true; CloseToTray = true; MtMediaFlushMs = 250; }
+    public Config() { ExclusiveOutput = true; AfhPolicy = "auto"; ActiveRadio = true; CloseToTray = true; MtMediaFlushMs = 150; }
     public string InstanceId { get; set; }
     [ScriptIgnore]
     public bool IsMt7922 { get { return InstanceId != null && InstanceId.StartsWith(Program.MtPrefix, StringComparison.OrdinalIgnoreCase); } }
@@ -866,7 +866,7 @@ internal static class Tests
         check(Program.Json.Deserialize<Config>("{}").ExclusiveOutput, "existing settings default to dedicated virtual output");
         var radioDefaults=Program.Json.Deserialize<Config>("{}");
         check(radioDefaults.ActiveRadio && radioDefaults.AfhPolicy=="auto", "existing settings enable audio link policy and automatic AFH");
-        check(radioDefaults.MtMediaFlushMs == 250, "existing MT7922 settings default to 250 ms controller flush");
+        check(radioDefaults.MtMediaFlushMs == 150, "existing MT7922 settings default to 150 ms controller flush");
         check(radioDefaults.CloseToTray,"close-to-tray defaults on for existing settings");
         var volumeModel=new VolumePresentation();var volumeNow=DateTime.UtcNow;
         volumeModel.Observe(56,volumeNow);volumeModel.Request(32,volumeNow);volumeModel.Observe(56,volumeNow.AddMilliseconds(100));
